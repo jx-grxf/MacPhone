@@ -364,17 +364,44 @@ def build_advertising(advertisement, services_desc):
             scan.append(entry)
             scan_used += encoded_len(payload)
 
-    # 128-bit service UUIDs are large (16 bytes each); keep them in the scan response,
-    # stopping before the 31-byte limit so Bumble doesn't reject an oversized packet.
+    uuid_list_types = {
+        2: (
+            AdvertisingData.INCOMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS,
+            AdvertisingData.COMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS,
+        ),
+        4: (
+            AdvertisingData.INCOMPLETE_LIST_OF_32_BIT_SERVICE_CLASS_UUIDS,
+            AdvertisingData.COMPLETE_LIST_OF_32_BIT_SERVICE_CLASS_UUIDS,
+        ),
+        16: (
+            AdvertisingData.INCOMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS,
+            AdvertisingData.COMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS,
+        ),
+    }
+    uuid_lists = {width: [] for width in uuid_list_types}
     for uuid in advertisement.get("serviceUUIDs", []):
         try:
-            raw = bytes(UUID(uuid))
+            short = _uuid16(uuid)
+            raw = struct.pack("<H", short) if short is not None else bytes(UUID(uuid))
         except (ValueError, TypeError):
             continue
-        if scan_used + encoded_len(raw) > 31:
-            break
-        scan.append((AdvertisingData.COMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS, raw))
-        scan_used += encoded_len(raw)
+        uuid_lists[len(raw)].append(raw)
+
+    for width, uuids in uuid_lists.items():
+        if not uuids:
+            continue
+        incomplete, complete = uuid_list_types[width]
+        main_count = min(len(uuids), max(0, (31 - used - 2) // width))
+        if main_count:
+            payload = b"".join(uuids[:main_count])
+            main.append((complete if main_count == len(uuids) else incomplete, payload))
+            used += encoded_len(payload)
+
+        scan_count = min(len(uuids) - main_count, max(0, (31 - scan_used - 2) // width))
+        if scan_count:
+            payload = b"".join(uuids[main_count:main_count + scan_count])
+            scan.append((complete if scan_count == len(uuids) else incomplete, payload))
+            scan_used += encoded_len(payload)
 
     return bytes(AdvertisingData(main)), (bytes(AdvertisingData(scan)) if scan else b""), name
 
